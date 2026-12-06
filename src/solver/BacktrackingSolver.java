@@ -2,6 +2,7 @@ package solver;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import model.Board;
 import model.Piece;
 
@@ -10,15 +11,25 @@ public class BacktrackingSolver {
     private final Piece[] pieces;
     private final Piece[][] rotations;
     private final List<int[][]> solutions = new ArrayList<>();
+    private final Consumer<int[][]> onProgress;
 
     public BacktrackingSolver(List<Piece> pieces) {
+        this(pieces, -1, null);
+    }
+
+    public BacktrackingSolver(List<Piece> pieces, int firstRotationIndex,
+            Consumer<int[][]> onProgress) {
 
         if (pieces == null) {
             throw new IllegalArgumentException("Invalid piece list.");
         }
+        if (firstRotationIndex < -1 || (firstRotationIndex >= 0 && pieces.isEmpty())) {
+            throw new IllegalArgumentException("Invalid first rotation index.");
+        }
 
         this.pieces = new Piece[pieces.size()];
         this.rotations = new Piece[pieces.size()][];
+        this.onProgress = onProgress;
 
         for (int i = 0; i < pieces.size(); i++) {
 
@@ -35,7 +46,13 @@ public class BacktrackingSolver {
             }
 
             this.pieces[i] = piece;
-            rotations[i] = piece.getUniqueRotations();
+            Piece[] uniqueRotations = piece.getUniqueRotations();
+            if (i == 0 && firstRotationIndex >= uniqueRotations.length) {
+                throw new IllegalArgumentException("Invalid first rotation index.");
+            }
+            rotations[i] = i == 0 && firstRotationIndex >= 0
+                    ? new Piece[] {uniqueRotations[firstRotationIndex]}
+                    : uniqueRotations;
         }
     }
 
@@ -80,10 +97,16 @@ public class BacktrackingSolver {
                     if (board.canPlace(rotation, row, column)) {
 
                         board.placePiece(rotation, row, column);
+                        if (onProgress != null) {
+                            onProgress.accept(board.getState());
+                        }
 
                         search(board, pieceIndex + 1);
 
                         board.removePiece(rotation);
+                        if (onProgress != null) {
+                            onProgress.accept(board.getState());
+                        }
                     }
                 }
             }
