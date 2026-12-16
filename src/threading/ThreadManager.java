@@ -5,12 +5,22 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import model.Board;
 import model.Piece;
 
 public class ThreadManager {
 
     private volatile SolverThread[] workers = new SolverThread[0];
+    private final SearchControl control;
+    private final Consumer<int[][]> onSolution;
+
+    /** onSolution runs on a solver thread, once for each new unique solution. */
+    public ThreadManager(SearchControl control, Consumer<int[][]> onSolution) {
+        this.control = control;
+        this.onSolution = onSolution;
+    }
 
     public synchronized List<int[][]> solve(List<Piece> pieces) throws InterruptedException {
         workers = new SolverThread[0];
@@ -48,9 +58,17 @@ public class ThreadManager {
             }
         }
 
+        // Shared by all workers; add() is atomic, so duplicates are reported once.
+        Set<String> seenBoards = ConcurrentHashMap.newKeySet();
+        Consumer<int[][]> report = board -> {
+            if (seenBoards.add(Arrays.deepToString(board))) {
+                onSolution.accept(board);
+            }
+        };
+
         SolverThread[] newWorkers = new SolverThread[rotationCount];
         for (int i = 0; i < newWorkers.length; i++) {
-            newWorkers[i] = new SolverThread(orderedPieces, i);
+            newWorkers[i] = new SolverThread(orderedPieces, i, control, report);
         }
         try {
             for (SolverThread worker : newWorkers) {
@@ -62,13 +80,13 @@ public class ThreadManager {
         }
 
         List<int[][]> solutions = new ArrayList<>();
-        Set<String> seenBoards = new HashSet<>();
+        Set<String> merged = new HashSet<>();
         for (SolverThread worker : newWorkers) {
             if (worker.getFailure() != null) {
                 throw new IllegalStateException("A solver worker failed.", worker.getFailure());
             }
             for (int[][] solution : worker.getSolutions()) {
-                if (seenBoards.add(Arrays.deepToString(solution))) {
+                if (merged.add(Arrays.deepToString(solution))) {
                     solutions.add(solution);
                 }
             }

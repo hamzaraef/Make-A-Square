@@ -1,7 +1,10 @@
 package threading;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.function.Consumer;
 import model.Board;
 import model.Piece;
 import solver.BacktrackingSolver;
@@ -13,8 +16,14 @@ public class SolverThread extends Thread {
     private volatile int[][] boardSnapshot = new int[Board.SIZE][Board.SIZE];
     private volatile List<int[][]> solutions = List.of();
     private volatile Throwable failure;
+    private volatile int steps; // Written only by this thread.
+    private final SearchControl control;
+    private final Consumer<int[][]> onSolution;
 
-    public SolverThread(List<Piece> pieces, int rotationIndex) {
+    public SolverThread(List<Piece> pieces, int rotationIndex,
+            SearchControl control, Consumer<int[][]> onSolution) {
+        this.control = control;
+        this.onSolution = onSolution;
         this.pieces = List.copyOf(pieces);
         this.rotationIndex = rotationIndex;
     }
@@ -23,12 +32,28 @@ public class SolverThread extends Thread {
     public void run() {
         try {
             BacktrackingSolver solver = new BacktrackingSolver(pieces, rotationIndex,
-                    snapshot -> boardSnapshot = snapshot);
+                    this::onStep);
             solutions = solver.solve();
+        } catch (CancellationException exception) {
+            // The user pressed Stop: end quietly.
         } catch (Throwable exception) {
             failure = exception;
             throw exception;
         }
+    }
+
+    private void onStep(int[][] snapshot) {
+        boardSnapshot = snapshot;
+        steps++;
+        // The pieces cover exactly 16 cells, so a full board is a solution.
+        if (Arrays.stream(snapshot).flatMapToInt(Arrays::stream).allMatch(id -> id != 0)) {
+            onSolution.accept(copyBoard(snapshot));
+        }
+        control.checkpoint();
+    }
+
+    public int getSteps() {
+        return steps;
     }
 
     public int[][] getBoardSnapshot() {

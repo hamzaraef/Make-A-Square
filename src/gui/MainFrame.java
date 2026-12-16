@@ -21,6 +21,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.JRadioButton;
 import javax.swing.JScrollPane;
+import javax.swing.JSlider;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingConstants;
@@ -30,6 +31,7 @@ import javax.swing.Timer;
 import model.Board;
 import model.Piece;
 import model.Piece.PieceType;
+import threading.SearchControl;
 import threading.SolverThread;
 import threading.ThreadManager;
 import utils.InputFileReader;
@@ -57,6 +59,12 @@ public final class MainFrame extends JFrame {
     private final BoardPanel finalBoard = new BoardPanel();
     private final Timer progressTimer = new Timer(16, event -> updateWorkers());
 
+    private final JButton pause = new JButton("Pause");
+    private final JButton stop = new JButton("Stop");
+    private final JSlider delay = new JSlider(0, 500, 100);
+    private final JLabel delayLabel = new JLabel();
+
+    private SearchControl control;
     private File selectedFile;
     private ThreadManager manager;
     private List<int[][]> solutions = List.of();
@@ -95,8 +103,16 @@ public final class MainFrame extends JFrame {
         browse.addActionListener(event -> chooseFile());
         start.addActionListener(event -> startSearch());
         reset.addActionListener(event -> resetForm());
+        pause.addActionListener(event -> togglePause());
+        stop.addActionListener(event -> {
+            control.stop();
+            pause.setEnabled(false);
+            stop.setEnabled(false);
+        });
+        delay.addChangeListener(event -> updateDelay());
         previous.addActionListener(event -> showSolution(solutionIndex - 1));
         next.addActionListener(event -> showSolution(solutionIndex + 1));
+        updateDelay();
         resetForm();
         pack();
         setMinimumSize(new Dimension(485, 455));
@@ -133,7 +149,8 @@ public final class MainFrame extends JFrame {
         fileLabel.setLabelFor(filePath);
         filePath.setEditable(false);
         controls.add(row(fileLabel, filePath, browse));
-        controls.add(row(start, reset));
+        controls.add(row(start, pause, stop, reset));
+        controls.add(row(new JLabel("Step delay:"), delay, delayLabel));
         return controls;
     }
 
@@ -187,7 +204,19 @@ public final class MainFrame extends JFrame {
             }
         }
 
-        ThreadManager searchManager = new ThreadManager();
+        SearchControl searchControl = new SearchControl();
+        control = searchControl;
+        updateDelay();
+        List<int[][]> live = new ArrayList<>(); // Touched only on the GUI thread.
+        solutions = live;
+        // Worker threads hand each solution to the GUI thread with invokeLater.
+        ThreadManager searchManager = new ThreadManager(searchControl,
+                board -> SwingUtilities.invokeLater(() -> {
+                    if (control == searchControl && manager != null) {
+                        live.add(board);
+                        showSolution(solutionIndex);
+                    }
+                }));
         manager = searchManager;
         status.setText("Status: Searching...");
         updateControls();
@@ -209,9 +238,23 @@ public final class MainFrame extends JFrame {
                 progressTimer.stop();
                 updateWorkers();
                 try {
-                    solutions = get();
-                    status.setText(solutions.isEmpty() ? "No solution possible" : "Status: Finished");
-                    showSolution(0);
+                    List<int[][]> result = get();
+                    if (searchControl.isStopped()) {
+                        solutions = live;
+                        status.setText("Status: Stopped (partial results)");
+                    } else {
+                        // Keep showing the board the user was looking at.
+                        int[][] viewed = live.isEmpty() ? null : live.get(solutionIndex);
+                        solutions = result;
+                        solutionIndex = 0;
+                        for (int i = 0; i < result.size(); i++) {
+                            if (java.util.Arrays.deepEquals(result.get(i), viewed)) {
+                                solutionIndex = i;
+                            }
+                        }
+                        status.setText(result.isEmpty() ? "No solution possible" : "Status: Finished");
+                    }
+                    showSolution(solutionIndex);
                 } catch (InterruptedException | ExecutionException exception) {
                     if (exception instanceof InterruptedException) {
                         Thread.currentThread().interrupt();
@@ -227,6 +270,20 @@ public final class MainFrame extends JFrame {
         };
         search.execute();
         progressTimer.start();
+    }
+
+    private void togglePause() {
+        boolean paused = !control.isPaused();
+        control.setPaused(paused);
+        pause.setText(paused ? "Resume" : "Pause");
+        status.setText(paused ? "Status: Paused" : "Status: Searching...");
+    }
+
+    private void updateDelay() {
+        delayLabel.setText(delay.getValue() + " ms");
+        if (control != null) {
+            control.setDelayMillis(delay.getValue());
+        }
     }
 
     private static String searchError(Throwable cause) {
@@ -265,11 +322,13 @@ public final class MainFrame extends JFrame {
             if (worker.getFailure() != null || state == Thread.State.NEW) {
                 workerStatus = "Failed";
             } else if (state == Thread.State.TERMINATED) {
-                workerStatus = "Finished";
+                workerStatus = control.isStopped() ? "Stopped" : "Finished";
+            } else if (control.isPaused()) {
+                workerStatus = "Paused";
             }
             int number = index + 1; // The manager creates workers in rotation order.
             workerLabels.get(index).setText("Thread " + number + " - Rotation " + number
-                    + " - " + workerStatus);
+                    + " - " + workerStatus + " - " + worker.getSteps() + " steps");
             workerBoards.get(index).setSnapshot(worker.getBoardSnapshot());
         }
     }
@@ -320,6 +379,9 @@ public final class MainFrame extends JFrame {
         browse.setEnabled(customEnabled);
         start.setEnabled(idle);
         reset.setEnabled(idle);
+        pause.setEnabled(!idle);
+        pause.setText("Pause");
+        stop.setEnabled(!idle);
     }
 
     public static void main(String[] args) {
